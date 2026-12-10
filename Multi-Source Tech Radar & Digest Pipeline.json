@@ -2,17 +2,6 @@
   "name": "Multi-Source Tech Radar & Digest Pipeline",
   "nodes": [
     {
-      "parameters": {},
-      "id": "4f641aa0-1c95-4845-b05f-5ccd483ecbd9",
-      "name": "Manual Trigger",
-      "type": "n8n-nodes-base.manualTrigger",
-      "typeVersion": 1,
-      "position": [
-        0,
-        80
-      ]
-    },
-    {
       "parameters": {
         "rule": {
           "interval": [
@@ -22,113 +11,251 @@
           ]
         }
       },
-      "id": "24ce32af-e657-47fa-ace0-815f82b89d0e",
+      "id": "b3e5f0f3-3373-40bf-ae9a-d0837a52e4c3",
       "name": "Weekly Schedule (Fri 9 AM)",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
-        0,
-        288
+        -288,
+        480
       ]
     },
     {
       "parameters": {
-        "url": "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30",
-        "options": {}
+        "jsCode": "const articles = $input.all().map((item, idx) => ({\n  id: idx + 1,\n  title: item.json.title,\n  source: item.json.source,\n  url: item.json.url,\n  snippet: item.json.snippet\n}));\n\nif (articles.length === 0) return [];\n\nconst prompt = `Evaluate each of the following ${articles.length} tech articles for a senior .NET / AI systems developer.\\n\\nArticles JSON:\\n${JSON.stringify(articles, null, 2)}\\n\\nReturn ONLY a valid raw JSON array (no markdown fences, no commentary) with one object per article using this exact schema:\\n[\\n  {\\n    \"title\": \"Article Title\",\\n    \"url\": \"https://example.com/post\",\\n    \"source\": \"Hacker News\",\\n    \"category\": \"AI Agents & MCP\",\\n    \"relevanceScore\": 5,\\n    \"takeaway\": \"Two concise sentences explaining what changed and why it matters to engineers.\"\\n  }\\n]\\n\\nScore practical engineering signal from 1 (fluff/marketing) to 5 (deep technical release, architecture pattern, or major AI/dev tooling update).`;\n\nreturn [\n  {\n    json: {\n      prompt,\n      temperature: 0.2\n    }\n  }\n];"
       },
-      "id": "6e578a7e-875a-4046-a5b3-2b62bd8ccf60",
-      "name": "Fetch Hacker News",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
+      "id": "c0d117fb-1551-4f4f-ae52-d1aefea815cf",
+      "name": "Map: Build Batched Scoring Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
-        288,
-        0
-      ]
-    },
-    {
-      "parameters": {
-        "url": "https://devblogs.microsoft.com/dotnet/feed/",
-        "options": {}
-      },
-      "id": "acfc18fc-7b39-4c7b-b791-53922a29a435",
-      "name": "Fetch .NET Blog RSS",
-      "type": "n8n-nodes-base.rssFeedRead",
-      "typeVersion": 1.1,
-      "position": [
-        288,
-        176
-      ]
-    },
-    {
-      "parameters": {
-        "url": "https://huggingface.co/blog/feed.xml",
-        "options": {}
-      },
-      "id": "1bdf9758-e125-4283-8c93-f95e4c312a23",
-      "name": "Fetch Hugging Face RSS",
-      "type": "n8n-nodes-base.rssFeedRead",
-      "typeVersion": 1.1,
-      "position": [
-        288,
+        736,
         368
       ]
     },
     {
       "parameters": {
-        "numberInputs": 3
+        "workflowId": {
+          "__rl": true,
+          "value": "={{ $workflow.id }}",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {}
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
       },
-      "id": "9d2c863f-c0df-497f-a711-07ba37f25484",
-      "name": "Wait for All Feeds",
-      "type": "n8n-nodes-base.merge",
-      "typeVersion": 3,
+      "id": "19cc3ab3-8f62-46f6-8ed3-dcc29bb2eb9b",
+      "name": "Map: Extract & Score (Grouped LLM)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
       "position": [
-        544,
-        176
+        976,
+        368
       ]
     },
     {
       "parameters": {
-        "jsCode": "const MAX_ITEMS = 8;\nconst KEYWORDS = [\n  'ai', 'agent', 'agents', 'mcp', 'llm', 'gemini', 'claude', 'openai',\n  '.net', 'csharp', 'c#', 'azure', 'n8n', 'rag', 'copilot', 'typescript', 'sdk'\n];\n\nconst stripHtml = (str) => (str || '')\n  .replace(/<[^>]*>/g, ' ')\n  .replace(/&amp;/g, '&')\n  .replace(/&quot;/g, '\"')\n  .replace(/&#39;/g, \"'\")\n  .replace(/&lt;/g, '<')\n  .replace(/&gt;/g, '>')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nconst normalizeUrl = (raw) => {\n  try {\n    const u = new URL(raw);\n    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].forEach((p) => u.searchParams.delete(p));\n    return u.toString().replace(/\\/+$/, '');\n  } catch {\n    return (raw || '').trim();\n  }\n};\n\nconst candidates = [];\n\nfor (const item of $('Fetch Hacker News').all()) {\n  const hits = item.json.hits || [];\n  for (const h of hits) {\n    const url = h.url || (h.objectID ? `https://news.ycombinator.com/item?id=${h.objectID}` : '');\n    if (!h.title || !url) continue;\n    candidates.push({\n      title: stripHtml(h.title),\n      url,\n      source: 'Hacker News',\n      publishedAt: h.created_at || '',\n      snippet: stripHtml(h.story_text || `HN Points: ${h.points ?? 0}, Comments: ${h.num_comments ?? 0}`).slice(0, 600)\n    });\n  }\n}\n\nfor (const item of $('Fetch .NET Blog RSS').all()) {\n  const j = item.json;\n  if (!j.title || !j.link) continue;\n  candidates.push({\n    title: stripHtml(j.title),\n    url: j.link,\n    source: '.NET Blog',\n    publishedAt: j.isoDate || j.pubDate || '',\n    snippet: stripHtml(j.contentSnippet || j.content || '').slice(0, 600)\n  });\n}\n\nfor (const item of $('Fetch Hugging Face RSS').all()) {\n  const j = item.json;\n  if (!j.title || !j.link) continue;\n  candidates.push({\n    title: stripHtml(j.title),\n    url: j.link,\n    source: 'Hugging Face Blog',\n    publishedAt: j.isoDate || j.pubDate || '',\n    snippet: stripHtml(j.contentSnippet || j.content || '').slice(0, 600)\n  });\n}\n\nconst seen = new Set();\nconst filtered = [];\n\nfor (const art of candidates) {\n  const key = normalizeUrl(art.url);\n  if (!key || seen.has(key)) continue;\n  seen.add(key);\n\n  const haystack = `${art.title} ${art.snippet}`.toLowerCase();\n  const matchedKeywords = KEYWORDS.filter((kw) => {\n    if (kw === 'ai') return /\\bai\\b/.test(haystack);\n    return haystack.includes(kw);\n  });\n\n  if (matchedKeywords.length > 0) {\n    filtered.push({\n      ...art,\n      url: key,\n      matchedKeywords\n    });\n  }\n}\n\nreturn filtered.slice(0, MAX_ITEMS).map((json) => ({ json }));"
+        "jsCode": "const first = $input.first();\nif (!first) return [];\n\nconst raw = (first.json.text || '').trim();\nconst modelUsed = first.json.modelUsed || 'unknown';\n\nconst cleaned = raw\n  .replace(/^```(?:json)?\\s*/i, '')\n  .replace(/\\s*```$/i, '')\n  .trim();\n\nconst firstBracket = cleaned.indexOf('[');\nconst lastBracket = cleaned.lastIndexOf(']');\nconst jsonSlice = firstBracket >= 0 && lastBracket > firstBracket\n  ? cleaned.slice(firstBracket, lastBracket + 1)\n  : cleaned;\n\nconst parsed = JSON.parse(jsonSlice);\nconst list = Array.isArray(parsed) ? parsed : (parsed.articles || [parsed]);\n\nreturn list.map((item) => ({\n  json: {\n    modelUsed,\n    output: {\n      ...item,\n      relevanceScore: Number(item.relevanceScore) || 0\n    }\n  }\n}));"
       },
-      "id": "d0f33849-e700-4c60-835f-52cc434a2968",
-      "name": "Normalize, Dedupe & Filter",
+      "id": "0f2ca297-c693-4969-83ab-440ecf9a7a4f",
+      "name": "Map: Parse Score JSON",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        784,
-        176
+        1216,
+        368
       ]
     },
     {
       "parameters": {
-        "promptType": "define",
-        "text": "=Evaluate this tech article for a senior .NET / AI systems developer.\n\nTitle: {{ $json.title }}\nSource: {{ $json.source }}\nURL: {{ $json.url }}\nSnippet: {{ $json.snippet }}\n\nReturn a JSON object scoring its practical engineering signal from 1 (fluff/marketing) to 5 (deep technical release, architecture pattern, or major AI/dev tooling update), a category, and a crisp 2-sentence takeaway.",
-        "hasOutputParser": true
+        "jsCode": "const today = typeof $now?.toFormat === 'function'\n  ? $now.toFormat('yyyy-MM-dd')\n  : new Date().toISOString().slice(0, 10);\n\nconst firstItem = $input.first()?.json || {};\nconst articles = (firstItem.articles || []).map((a) => a.output);\n\nconst prompt = `You are editing a weekly developer tech radar newsletter.\n\nSynthesize the following high-signal articles into a clean, scannable digest dated ${today}.\n\nRules:\n- Start with a bold title <b>Tech Radar Digest — ${today}</b> and a 1-sentence executive summary of this week's themes.\n- Group items under bold theme headings (e.g., <b>AI Agents, Models &amp; Tooling</b>, <b>.NET &amp; Cloud Engineering</b>, <b>Developer Ecosystem</b>).\n- For each item, format as: • <b><a href=\"URL\">Title</a></b> <i>(Source • Score: X/5)</i> — Takeaway\n- Keep it concise, factual, and free of filler.\n- Output ONLY valid Telegram HTML (parse_mode=\"HTML\").\n\nStrict Telegram HTML Rules:\n1. Allowed tags ONLY: <b>, <i>, <u>, <s>, <tg-spoiler>, <code>, <pre>, <blockquote>, <a href=\"...\">.\n2. NEVER use unsupported HTML tags (<br>, <p>, <div>, <h1>-<h6>, <ul>, <li>, <table>, or Markdown syntax like ** or #). Use \\\\n and • bullets.\n3. Escape &, <, > as &amp;, &lt;, &gt; in plain text outside tags (and & as &amp; inside href URLs).\n4. Keep total output under 4,000 characters.\n\nArticles JSON:\n${JSON.stringify(articles, null, 2)}`;\n\nreturn [\n  {\n    json: {\n      prompt,\n      temperature: 0.4\n    }\n  }\n];"
       },
-      "id": "af659d51-955b-436b-832a-c696cf94af78",
-      "name": "Map: Extract & Score",
-      "type": "@n8n/n8n-nodes-langchain.chainLlm",
-      "typeVersion": 1.5,
+      "id": "5e5d43e2-b79b-4676-89e4-85f12388f76a",
+      "name": "Reduce: Build Digest Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
-        1040,
-        176
+        1936,
+        352
       ]
     },
     {
       "parameters": {
-        "modelName": "models/gemini-3.1-flash-lite",
+        "workflowId": {
+          "__rl": true,
+          "value": "={{ $workflow.id }}",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {}
+        },
         "options": {
-          "temperature": 0.2
+          "waitForSubWorkflow": true
         }
       },
-      "id": "8dfe6a01-a609-44a3-a618-3d798e77b785",
-      "name": "Gemini Flash (Extractor)",
-      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "id": "bef883e8-77d0-4d10-8c4d-dbb1a395e82c",
+      "name": "Reduce: Synthesize Digest (Grouped LLM)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2176,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Grouped LLM Router (Fast Failover — Direct REST + 20s Timeout)\nInvoked by both **Map** (1 batched request) and **Reduce** (1 request). Bypasses LangChain's hidden 60s retry loop.\n\n**Cascade Order on 503 / 429 / Timeout:**\n1. `gemini-3.5-flash-lite` (2 tries, 1.5s wait, 20s timeout)\n2. `gemini-3.1-flash-lite` (2 tries, 1.5s wait, 20s timeout)\n3. `gemma-4-31b-it` (2 tries, 1.5s wait, 25s timeout)\n4. `gemma-4-26b-a4b-it` (2 tries, 2s wait, 25s timeout)",
+        "height": 604,
+        "width": 1680,
+        "color": 4
+      },
+      "id": "04633998-8e20-4aed-81c6-033b832272d9",
+      "name": "Grouped LLM Router Note",
+      "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
-        1024,
-        400
+        -288,
+        784
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "1c551c47-5778-43a6-9bc4-b5c6a43bff69",
+      "name": "LLM Router Trigger",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -224,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: $('LLM Router Trigger').first().json.prompt }] }], generationConfig: { temperature: $('LLM Router Trigger').first().json.temperature ?? 0.2 } }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "ea5083dc-401d-4eaf-b6bc-54e973492856",
+      "name": "Tier 1: Gemini 3.5 Flash-Lite",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        32,
+        992
       ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "ljjFqu3hGsS1CZfc",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: $('LLM Router Trigger').first().json.prompt }] }], generationConfig: { temperature: $('LLM Router Trigger').first().json.temperature ?? 0.2 } }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "3e63219c-9f5c-4418-8cce-e26ce7c56d5c",
+      "name": "Tier 2: Gemini 3.1 Flash-Lite",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        320,
+        1056
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "ljjFqu3hGsS1CZfc",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-31b-it:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: $('LLM Router Trigger').first().json.prompt }] }], generationConfig: { temperature: $('LLM Router Trigger').first().json.temperature ?? 0.2 } }) }}",
+        "options": {
+          "timeout": 25000
+        }
+      },
+      "id": "9b57cfbf-c89e-4efc-9010-20fbeac4340c",
+      "name": "Tier 3: Gemma 4 31B (Lower Tier)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        608,
+        1120
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500,
+      "credentials": {
+        "googlePalmApi": {
+          "id": "ljjFqu3hGsS1CZfc",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemma-4-26b-a4b-it:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ contents: [{ parts: [{ text: $('LLM Router Trigger').first().json.prompt }] }], generationConfig: { temperature: $('LLM Router Trigger').first().json.temperature ?? 0.2 } }) }}",
+        "options": {
+          "timeout": 25000
+        }
+      },
+      "id": "7a35cb26-11cb-4ce5-b3a2-246c29dd940c",
+      "name": "Tier 4: Gemma 4 26B-A4B (Fallback)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        896,
+        1184
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
       "credentials": {
         "googlePalmApi": {
           "id": "ljjFqu3hGsS1CZfc",
@@ -138,15 +265,83 @@
     },
     {
       "parameters": {
-        "jsonSchemaExample": "{\n  \"title\": \"Article Title\",\n  \"url\": \"https://example.com/post\",\n  \"source\": \"Hacker News\",\n  \"category\": \"AI Agents & MCP\",\n  \"relevanceScore\": 5,\n  \"takeaway\": \"Two concise sentences explaining what changed and why it matters to engineers.\"\n}"
+        "jsCode": "const parts = $json.candidates?.[0]?.content?.parts || [];\nconst text = parts\n  .filter((p) => !p.thought && typeof p.text === 'string')\n  .map((p) => p.text)\n  .join('')\n  .trim();\n\nif (!text) {\n  throw new Error('Empty text in Gemini API response: ' + JSON.stringify($json).slice(0, 300));\n}\n\nreturn [\n  {\n    json: {\n      text,\n      modelUsed: $json.modelVersion || 'gemini-fallback'\n    }\n  }\n];"
       },
-      "id": "9253273e-b49c-407e-9cb6-579fc61cf88d",
-      "name": "Structured Output Parser",
-      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
-      "typeVersion": 1.2,
+      "id": "6a406ca2-7684-4550-bdd7-d47ce6c46a4e",
+      "name": "Extract LLM Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
       "position": [
-        1200,
-        400
+        1184,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30",
+        "options": {}
+      },
+      "id": "cabcfa89-5e48-46f5-9056-7018d4d51279",
+      "name": "Fetch Hacker News1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://devblogs.microsoft.com/dotnet/feed/",
+        "options": {}
+      },
+      "id": "e9174c43-4012-4e64-8314-334d5e6e3b88",
+      "name": "Fetch .NET Blog RSS1",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://huggingface.co/blog/feed.xml",
+        "options": {}
+      },
+      "id": "051917fc-bcb3-410d-a5a5-59d6e764dea2",
+      "name": "Fetch Hugging Face RSS1",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "id": "f3d3c9cc-90fc-4679-812a-2679821d106d",
+      "name": "Wait for All Feeds1",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        256,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const MAX_ITEMS = 8;\nconst KEYWORDS = [\n  'ai', 'agent', 'agents', 'mcp', 'llm', 'gemini', 'claude', 'openai',\n  '.net', 'csharp', 'c#', 'azure', 'n8n', 'rag', 'copilot', 'typescript', 'sdk'\n];\n\nconst stripHtml = (str) => (str || '')\n  .replace(/<[^>]*>/g, ' ')\n  .replace(/&amp;/g, '&')\n  .replace(/&quot;/g, '\"')\n  .replace(/&#39;/g, \"'\")\n  .replace(/&lt;/g, '<')\n  .replace(/&gt;/g, '>')\n  .replace(/\\s+/g, ' ')\n  .trim();\n\nconst normalizeUrl = (raw) => {\n  try {\n    const u = new URL(raw);\n    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].forEach((p) => u.searchParams.delete(p));\n    return u.toString().replace(/\\/+$/, '');\n  } catch {\n    return (raw || '').trim();\n  }\n};\n\nconst candidates = [];\n\nfor (const item of $('Fetch Hacker News1').all()) {\n  const hits = item.json.hits || [];\n  for (const h of hits) {\n    const url = h.url || (h.objectID ? `https://news.ycombinator.com/item?id=${h.objectID}` : '');\n    if (!h.title || !url) continue;\n    candidates.push({\n      title: stripHtml(h.title),\n      url,\n      source: 'Hacker News',\n      publishedAt: h.created_at || '',\n      snippet: stripHtml(h.story_text || `HN Points: ${h.points ?? 0}, Comments: ${h.num_comments ?? 0}`).slice(0, 600)\n    });\n  }\n}\n\nfor (const item of $('Fetch .NET Blog RSS1').all()) {\n  const j = item.json;\n  if (!j.title || !j.link) continue;\n  candidates.push({\n    title: stripHtml(j.title),\n    url: j.link,\n    source: '.NET Blog',\n    publishedAt: j.isoDate || j.pubDate || '',\n    snippet: stripHtml(j.contentSnippet || j.content || '').slice(0, 600)\n  });\n}\n\nfor (const item of $('Fetch Hugging Face RSS1').all()) {\n  const j = item.json;\n  if (!j.title || !j.link) continue;\n  candidates.push({\n    title: stripHtml(j.title),\n    url: j.link,\n    source: 'Hugging Face Blog',\n    publishedAt: j.isoDate || j.pubDate || '',\n    snippet: stripHtml(j.contentSnippet || j.content || '').slice(0, 600)\n  });\n}\n\nconst seen = new Set();\nconst filtered = [];\n\nfor (const art of candidates) {\n  const key = normalizeUrl(art.url);\n  if (!key || seen.has(key)) continue;\n  seen.add(key);\n\n  const haystack = `${art.title} ${art.snippet}`.toLowerCase();\n  const matchedKeywords = KEYWORDS.filter((kw) => {\n    if (kw === 'ai') return /\\bai\\b/.test(haystack);\n    return haystack.includes(kw);\n  });\n\n  if (matchedKeywords.length > 0) {\n    filtered.push({\n      ...art,\n      url: key,\n      matchedKeywords\n    });\n  }\n}\n\nreturn filtered.slice(0, MAX_ITEMS).map((json) => ({ json }));"
+      },
+      "id": "ff55e20c-2d96-4ae4-9723-11995f8bf34b",
+      "name": "Normalize, Dedupe & Filter1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        496,
+        368
       ]
     },
     {
@@ -173,13 +368,13 @@
         },
         "options": {}
       },
-      "id": "30f73fdb-43a9-4ac9-97d2-f812bd0e02a6",
-      "name": "Keep Score >= 4",
+      "id": "109df252-2298-4d82-9e3f-7aec040c3724",
+      "name": "Keep Score >= ",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        1376,
-        176
+        1456,
+        368
       ]
     },
     {
@@ -188,50 +383,14 @@
         "destinationFieldName": "articles",
         "options": {}
       },
-      "id": "6464b780-c7c4-4840-946f-89e07c72b19c",
-      "name": "Aggregate Winners",
+      "id": "95e1a8cf-229b-427e-aa5a-0ace680d7efe",
+      "name": "Aggregate Winners1",
       "type": "n8n-nodes-base.aggregate",
       "typeVersion": 1,
       "position": [
-        1616,
-        160
+        1696,
+        352
       ]
-    },
-    {
-      "parameters": {
-        "promptType": "define",
-        "text": "=You are editing a weekly developer tech radar newsletter.\n\nSynthesize the following high-signal articles into a clean, scannable Markdown digest dated {{ $now.format('yyyy-MM-dd') }}.\n\nRules:\n- Start with `# Tech Radar Digest — {{ $now.format('yyyy-MM-dd') }}` and a 1-sentence executive summary of this week's themes.\n- Group items under logical `##` theme headings (e.g., `## AI Agents, Models & Tooling`, `## .NET & Cloud Engineering`, `## Developer Ecosystem`).\n- For each item, format as: `- **[Title](URL)** *(Source • Score: X/5)* — Takeaway`\n- Keep it concise, factual, and free of filler.\n- Format the result following Telegram message formatting rules\n\nTelegram message formatting rules:\nUse HTML parse mode (parse_mode=\"HTML\") for all Telegram messages. It is more reliable than MarkdownV2 and prevents syntax errors from unescaped punctuation.\n\n1. Allowed HTML Tags\n\n• Bold: <b>text</b>\n• Italic: <i>text</i>\n• Underline: <u>text</u>\n• Strikethrough: <s>text</s>\n• Spoiler: <tg-spoiler>text</tg-spoiler>\n• Inline code: <code>text</code>\n• Code block: <pre><code class=\"language-python\">code</code></pre> (omit class if language is unknown)\n• Blockquote: <blockquote>text</blockquote>\n• Expandable quote: <blockquote expandable>long text</blockquote>\n• Links: <a href=\"https://example.com\">link text</a>\n\n2. Strict Escaping Rules\n\nIn all plain text outside of tags, you must escape these three characters so Telegram does not reject the message:\n• & → &amp;\n• < → &lt;\n• > → &gt;\n(Note: Inside href=\"...\" URLs, escape & as &amp; and \" as &quot;.)\n\n3. Structural & Length Limits\n\n• No unsupported HTML: Never use <br>, <p>, <div>, <h1>–<h6>, <ul>, <li>, or <table>. Use standard line breaks (\\n) and bullet characters (• or -) instead.\n• Valid nesting: Close tags in the exact reverse order they were opened (e.g., <b><i>text</i></b>). Do not nest tags inside <code> or <pre>.\n• Character caps: Keep standard text messages under 4,096 characters and media captions under 1,024 characters (excluding HTML tags). Split longer responses into multiple messages cleanly between paragraphs.\n\nAlternative: MarkdownV2 Rules (Only if HTML is unavailable)\n\nIf the system requires parse_mode=\"MarkdownV2\":\n• Syntax: *bold*, _italic_, __underline__, ~strike~, ||spoiler||, `code`, ```lang\\ncode\\n```, >quote, [text](url).\n• Mandatory Escaping: Escape all reserved characters in regular text with \\:\n_, *, [, ], (, ), ~, `, >, #, +, -, =, |, {, }, ., !\nWould you like me to adjust this prompt for a specific parse mode (HTML vs. MarkdownV2) or add output style rules (such as emoji usage or button formatting)?\n\nArticles JSON:\n{{ JSON.stringify($json.articles.map(a => a.output), null, 2) }}"
-      },
-      "id": "28bb885a-7c32-425f-b56b-e02a6f84b37a",
-      "name": "Reduce: Synthesize Digest",
-      "type": "@n8n/n8n-nodes-langchain.chainLlm",
-      "typeVersion": 1.5,
-      "position": [
-        1856,
-        160
-      ]
-    },
-    {
-      "parameters": {
-        "modelName": "models/gemini-3.1-flash-lite",
-        "options": {
-          "temperature": 0.4
-        }
-      },
-      "id": "a0dfe733-de33-4953-8286-c4ae614ebe80",
-      "name": "Gemini Flash (Synthesizer)",
-      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
-      "typeVersion": 1,
-      "position": [
-        1856,
-        384
-      ],
-      "credentials": {
-        "googlePalmApi": {
-          "id": "ljjFqu3hGsS1CZfc",
-          "name": "Google Gemini(PaLM) Api account"
-        }
-      }
     },
     {
       "parameters": {
@@ -241,15 +400,15 @@
           "parse_mode": "HTML"
         }
       },
-      "id": "46a850a0-0896-48f2-850d-c58bf683f519",
-      "name": "Send to Telegram",
+      "id": "976867e4-db4d-4e43-ba96-a03152c4606f",
+      "name": "Send to Telegram1",
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
       "position": [
-        2224,
-        160
+        2432,
+        352
       ],
-      "webhookId": "f06507b6-83e2-43d3-8199-7f5718ef75c3",
+      "webhookId": "f7e58fbb-0608-4051-8302-26f82a51df54",
       "credentials": {
         "telegramApi": {
           "id": "sm9qlFXv5zLeiWOa",
@@ -260,174 +419,229 @@
   ],
   "pinData": {},
   "connections": {
-    "Manual Trigger": {
-      "main": [
-        [
-          {
-            "node": "Fetch Hacker News",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Fetch .NET Blog RSS",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Fetch Hugging Face RSS",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Weekly Schedule (Fri 9 AM)": {
       "main": [
         [
           {
-            "node": "Fetch Hacker News",
+            "node": "Fetch Hacker News1",
             "type": "main",
             "index": 0
           },
           {
-            "node": "Fetch .NET Blog RSS",
+            "node": "Fetch .NET Blog RSS1",
             "type": "main",
             "index": 0
           },
           {
-            "node": "Fetch Hugging Face RSS",
+            "node": "Fetch Hugging Face RSS1",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Fetch Hacker News": {
+    "Map: Build Batched Scoring Prompt": {
       "main": [
         [
           {
-            "node": "Wait for All Feeds",
+            "node": "Map: Extract & Score (Grouped LLM)",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Fetch .NET Blog RSS": {
+    "Map: Extract & Score (Grouped LLM)": {
       "main": [
         [
           {
-            "node": "Wait for All Feeds",
+            "node": "Map: Parse Score JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map: Parse Score JSON": {
+      "main": [
+        [
+          {
+            "node": "Keep Score >= ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reduce: Build Digest Prompt": {
+      "main": [
+        [
+          {
+            "node": "Reduce: Synthesize Digest (Grouped LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reduce: Synthesize Digest (Grouped LLM)": {
+      "main": [
+        [
+          {
+            "node": "Send to Telegram1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM Router Trigger": {
+      "main": [
+        [
+          {
+            "node": "Tier 1: Gemini 3.5 Flash-Lite",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tier 1: Gemini 3.5 Flash-Lite": {
+      "main": [
+        [
+          {
+            "node": "Extract LLM Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tier 2: Gemini 3.1 Flash-Lite",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tier 2: Gemini 3.1 Flash-Lite": {
+      "main": [
+        [
+          {
+            "node": "Extract LLM Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tier 3: Gemma 4 31B (Lower Tier)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tier 3: Gemma 4 31B (Lower Tier)": {
+      "main": [
+        [
+          {
+            "node": "Extract LLM Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tier 4: Gemma 4 26B-A4B (Fallback)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tier 4: Gemma 4 26B-A4B (Fallback)": {
+      "main": [
+        [
+          {
+            "node": "Extract LLM Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Hacker News1": {
+      "main": [
+        [
+          {
+            "node": "Wait for All Feeds1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch .NET Blog RSS1": {
+      "main": [
+        [
+          {
+            "node": "Wait for All Feeds1",
             "type": "main",
             "index": 1
           }
         ]
       ]
     },
-    "Fetch Hugging Face RSS": {
+    "Fetch Hugging Face RSS1": {
       "main": [
         [
           {
-            "node": "Wait for All Feeds",
+            "node": "Wait for All Feeds1",
             "type": "main",
             "index": 2
           }
         ]
       ]
     },
-    "Wait for All Feeds": {
+    "Wait for All Feeds1": {
       "main": [
         [
           {
-            "node": "Normalize, Dedupe & Filter",
+            "node": "Normalize, Dedupe & Filter1",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Normalize, Dedupe & Filter": {
+    "Normalize, Dedupe & Filter1": {
       "main": [
         [
           {
-            "node": "Map: Extract & Score",
+            "node": "Map: Build Batched Scoring Prompt",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Gemini Flash (Extractor)": {
-      "ai_languageModel": [
-        [
-          {
-            "node": "Map: Extract & Score",
-            "type": "ai_languageModel",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Structured Output Parser": {
-      "ai_outputParser": [
-        [
-          {
-            "node": "Map: Extract & Score",
-            "type": "ai_outputParser",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Map: Extract & Score": {
+    "Keep Score >= ": {
       "main": [
         [
           {
-            "node": "Keep Score >= 4",
+            "node": "Aggregate Winners1",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Keep Score >= 4": {
+    "Aggregate Winners1": {
       "main": [
         [
           {
-            "node": "Aggregate Winners",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Aggregate Winners": {
-      "main": [
-        [
-          {
-            "node": "Reduce: Synthesize Digest",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Gemini Flash (Synthesizer)": {
-      "ai_languageModel": [
-        [
-          {
-            "node": "Reduce: Synthesize Digest",
-            "type": "ai_languageModel",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Reduce: Synthesize Digest": {
-      "main": [
-        [
-          {
-            "node": "Send to Telegram",
+            "node": "Reduce: Build Digest Prompt",
             "type": "main",
             "index": 0
           }
@@ -435,12 +649,12 @@
       ]
     }
   },
-  "active": false,
+  "active": true,
   "settings": {
     "executionOrder": "v1",
     "binaryMode": "separate"
   },
-  "versionId": "f5b9393d-f63e-4b00-9017-5d4b6d85f9ba",
+  "versionId": "81a4b2e7-d2ed-4bbd-8092-2b1efca48ca4",
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": "51af13e03d4f513a5a52807cae8a857cd221fd0beacb98ccc3baec636ac3f72d"
